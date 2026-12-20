@@ -1,0 +1,192 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Quiz Assistant – NetAcad harness</title>
+<style>
+  body { font-family: sans-serif; max-width: 900px; margin: 20px auto; background: #1d1f22; color: #eee; }
+  .aria-label, .screenReader-position-text { position: absolute; left: -10000px; }
+  .mcq__item { padding: 6px; border: 1px solid #444; margin: 4px 0; cursor: pointer; }
+  .mcq__item[aria-checked=true] { background: #2b5; color: #000; }
+  .mcq__item-input { position: absolute; opacity: 0; }
+</style>
+<script>
+  // ---- mock of the chrome extension APIs ----
+  if (!(window.chrome && chrome.runtime && chrome.runtime.id)) {
+    window.__sent = [];
+    window.chrome = window.chrome || {};
+    chrome.runtime = {
+      onMessage: { addListener() {} },
+      async sendMessage(msg) {
+        window.__sent.push(msg);
+        await new Promise((r) => setTimeout(r, 200));
+        const q = msg.question;
+        if (q.type === 'multichoice' && !q.multiple) return { ok: true, model: 'mock', result: { answer: 'c', explanation: 'Powerline uses the electrical wiring.', confidence: 0.9 } };
+        if (q.type === 'multichoice') return { ok: true, model: 'mock', result: { answer: ['a', 'c'], explanation: 'Mock.', confidence: 0.8 } };
+        if (q.type === 'match' && q.id.startsWith('20df')) return { ok: true, model: 'mock', result: { answer: { 1: 'host address', 2: 'host address', 3: 'host address', 4: 'network address', 5: 'network address', 6: 'network address' }, explanation: 'Mock.', confidence: 0.8 } };
+        if (q.type === 'match') return { ok: true, model: 'mock', result: { answer: { 1: 'Third', 2: 'Fourth', 3: 'Second', 4: 'First' }, explanation: 'Mock.', confidence: 0.8 } };
+        if (q.type === 'shortanswer') return { ok: true, model: 'mock', result: { answer: '255.255.255.0', explanation: 'Mock.', confidence: 0.8 } };
+        return { ok: false, error: 'no mock for ' + q.type };
+      },
+    };
+    chrome.storage = {
+      local: { get(d, cb) { const v = { ...d, apiKey: 'test', autoFill: location.search.includes('fill'), answerDots: location.search.includes('dots') }; if (cb) cb(v); return Promise.resolve(v); }, set() {} },
+      onChanged: { addListener() {} },
+    };
+  }
+
+  // ---- Lit-like components: everything lives in shadow roots ----
+  customElements.define('base-view', class extends HTMLElement {
+    connectedCallback() {
+      if (this.shadowRoot) return;
+      const sr = this.attachShadow({ mode: 'open' });
+      if (this.dataset.late) { // drawn later, like NetAcad does for blocks not opened yet
+        return setTimeout(() => { sr.innerHTML = this.render(this.dataset); }, 2500);
+      }
+      sr.innerHTML = this.render(this.dataset);
+    }
+    render(d) {
+      return `<div class="component__header"><div class="component__title"><div class="component__title-inner">${d.title}</div></div>
+        <div class="component__body"><div class="component__body-inner">${d.body}</div></div>
+        <div class="component__instruction"><div class="component__instruction-inner">${d.instr}</div></div></div>`;
+    }
+  });
+  customElements.define('matching-dropdown-view', class extends HTMLElement {
+    connectedCallback() {
+      if (this.shadowRoot) return;
+      const sr = this.attachShadow({ mode: 'open' });
+      const opts = [['broadcast address', 2], ['host address', 0], ['network address', 1]];
+      sr.innerHTML = `<div class="matching__item-container-options-wrapper"><div class="matching__item-title_inner">
+        <div class="matching__item-title" tabindex="0"><div class="matching__item-title_inner">${this.dataset.stem}</div></div>
+        <div role="application" class="matching__select-container">
+          <button class="dropdown__btn js-dropdown-btn" aria-haspopup="listbox" aria-expanded="false">
+            <div class="dropdown__inner js-dropdown-inner">Please select an option</div>
+            <div class="dropdown__icon" aria-hidden="true"><material-icon icon="arrow_drop_down"></material-icon></div></button>
+          <ul role="listbox" class="dropdown__list js-dropdown-list hidden">
+            ${opts.map(([t, i], k) => `<li role="option" class="dropdown__item js-dropdown-list-item" data-index="${i}" aria-selected="false">
+              <div class="dropdown__item-inner js-dropdown-list-item-inner" tabindex="0" value="${t}">${t}<span class="sr-only">, ${k + 1} of 3, not selected</span></div></li>`).join('')}
+          </ul></div></div></div>`;
+      const list = sr.querySelector('ul');
+      sr.querySelector('button').addEventListener('click', () => list.classList.toggle('hidden'));
+      list.addEventListener('click', (e) => {
+        const li = e.target.closest('li');
+        if (!li || list.classList.contains('hidden')) return; // like the real one: only an open list reacts
+        list.querySelectorAll('li').forEach((x) => { x.classList.toggle('selected', x === li); x.setAttribute('aria-selected', String(x === li)); });
+        sr.querySelector('.dropdown__inner').textContent = li.querySelector('.dropdown__item-inner').getAttribute('value');
+        list.classList.add('hidden');
+      });
+    }
+  });
+  customElements.define('material-icon', class extends HTMLElement {
+    connectedCallback() { if (!this.shadowRoot) this.attachShadow({ mode: 'open' }).textContent = this.getAttribute('icon') || ''; }
+  });
+
+  // late: header drawn 2.5 s after the question appears, and no "Question N" label in the widget (worst case)
+  function mcq(id, n, type, body, instr, options, late) {
+    const items = options.map((t, i) => `
+      <div class="mcq__item js-mcq-item item-${i}" tabindex="0" role="${type === 'checkbox' ? 'checkbox' : 'radio'}" aria-checked="false" aria-labelledby="${id}-${i}-label">
+        <input class="mcq__item-input js-item-input" tabindex="-1" aria-hidden="true" id="${id}-${i}-input" name="${id}-item" type="${type}">
+        <label id="${id}-${i}-label" class="mcq__item-label js-item-label" for="${id}-${i}-input">
+          <div class="mcq__item-state"><div class="mcq__item-icon is-${type}"><material-icon aria-hidden="true" icon="radio_button_unchecked"></material-icon></div></div>
+          <div class="mcq__item-text"><div class="mcq__item-text-inner">${t} <span class="screenReader-position-text" role="text">&nbsp; ${i + 1} of ${options.length}</span></div></div>
+          <material-icon aria-hidden="true" class="select-triangle" icon="signal_cellular_4_bar"></material-icon>
+        </label>
+      </div>`).join('');
+    return `<div data-socialgoodpulse-id="${id}" class="component__inner mcq__inner component is-question mcq ${id}">
+      <div class="component__header-container"><base-view type="component" data-title="Question ${n}" data-body="${body}" data-instr="${instr}"${late ? ' data-late="1"' : ''}></base-view></div>
+      <div class="component__widget mcq__widget" aria-labelledby="${id}-comp-title" role="${type === 'checkbox' ? 'group' : 'radiogroup'}">
+        ${late ? '' : `<span class="aria-label" aria-hidden="true" id="${id}-comp-title">Question ${n}</span>`}
+        <div class="component__widget-inner mcq__widget-inner">${items}</div>
+      </div><div class="btn-container"><button>Submit</button></div></div>`;
+  }
+
+  customElements.define('nc-page', class extends HTMLElement {
+    connectedCallback() {
+      if (this.shadowRoot) return;
+      const sr = this.attachShadow({ mode: 'open' });
+      sr.innerHTML = '<style>:host{display:block;overflow:hidden} .track{display:flex;width:400%} block-view{display:block;width:25%}</style><div class="attempted-blocks-inner"> <button data-index="1" class="block-button active-block" data-block-id="blk1" aria-label="selected Question 1">Q1 </button> <button data-index="2" class="block-button" data-block-id="blk2" aria-label="Question 2">Q2 </button> <button data-index="3" class="block-button" data-block-id="blk3" aria-label="Question 3">Q3 </button> <button data-index="4" class="block-button" data-block-id="blk4" aria-label="Question 4">Q4 </button> <button data-index="5" class="block-button last-block review-screen-button" data-block-id="final" aria-label=" Submit Page">Submit Page </button> </div><div class="track"><block-view modelid="blk1" tabindex="0">' + mcq('fb6ea932b3cf42dca71ef7fce9057496', 1, 'radio', 'Which statement describes the use of powerline networking technology?', '', [
+        'A home LAN is installed without the use of physical cabling.',
+        'New "smart" electrical cabling is used to extend an existing home LAN.',
+        'A device connects to an existing home LAN using an adapter and an existing electrical outlet.',
+        'Wireless access points use powerline&nbsp;adapters to distribute data &nbsp;through the home LAN.',
+      ]) + '</block-view></div>';
+      const track = sr.querySelector('.track');
+      if (location.search.includes('nobar')) sr.querySelector('.attempted-blocks-inner').remove(); // bar lives in the parent frame
+      // like the real component: the app state lives on the item (aria-checked), driven by the input's change event
+      sr.addEventListener('change', (e) => {
+        const inp = e.target;
+        const item = inp.closest('.mcq__item');
+        if (inp.type === 'radio') item.parentElement.querySelectorAll('.mcq__item').forEach((it) => it.setAttribute('aria-checked', 'false'));
+        item.setAttribute('aria-checked', String(inp.checked));
+      });
+      // a second question appears later (SPA navigation / lazy rendering)
+      setTimeout(() => {
+        const wrap = document.createElement('block-view'); wrap.setAttribute('tabindex', '-1'); wrap.setAttribute('modelid', 'blk2');
+        track.appendChild(wrap);
+        wrap.innerHTML = (mcq('a1b2c3d4e5f60718293a4b5c6d7e8f90', 2, 'checkbox', 'Which two are characteristics of fiber-optic cable?', 'Choose two.', [
+          'It is not affected by EMI or RFI.', 'Each pair of cables is wrapped in metallic foil.', 'It typically contains 4 pairs of fiber-optic wires.', 'It is more expensive than UTP cabling is.',
+        ], true));
+        // objectMatching (click a category, then an option – a line gets drawn)
+        const cats = ['The IP header is added.', 'The Ethernet header is added.', 'The TCP header is added.', 'The Telnet-formatted data is provided to the next layer.'];
+        const opts = ['Second', 'First', 'Fourth', 'Third'];
+        const om = document.createElement('block-view'); om.setAttribute('tabindex', '-1'); om.setAttribute('modelid', 'blk3');
+        track.appendChild(om);
+        om.innerHTML = `<div data-socialgoodpulse-id="1fe0ac68f2334e23abb0b14e6e08a5b6" class="component__inner objectmatching__inner component is-question objectmatching 1fe0ac68f2334e23abb0b14e6e08a5b6 is-full">
+          <div class="component__header-container"><base-view type="component" data-title="Question 3" data-body="Match the description to the encapsulation order when a Telnet message is sent." data-instr=""></base-view></div>
+          <div class="component__widget objectMatching__widget"><div class="component__widget-inner">
+            <div class="objectMatching-container categories-container"><div class="objectMatching-category-title objectMatching-title">Categories:</div>
+              ${cats.map((t, i) => `<div class="objectMatching-category-item-container item"><button class="base objectMatching-category-item" data-itemindex="${i}"><div class="objectMatching-category-item-inner"><div class="category-item-text">${t}</div><div class="category-item-number">${'ABCD'[i]}</div><div class="category-line"></div></div></button></div>`).join('')}
+            </div>
+            <div class="objectMatching-container options-container"><div class="objectMatching-option-title objectMatching-title">Options:</div>
+              ${opts.map((t, i) => `<div class="objectMatching-option-item-container item"><button class="base objectMatching-option-item" data-itemindex="${i}"><div class="objectMatching-option-item-inner"><div class="dropdown__icon" aria-hidden="true"><material-icon icon=""></material-icon></div><div class="category-item-number"></div><div class="category-item-text">${t}</div></div></button></div>`).join('')}
+            </div></div></div><div class="btn-container"></div></div>`;
+        const mt = document.createElement('block-view'); mt.setAttribute('tabindex', '-1'); mt.setAttribute('modelid', 'blk4');
+        track.appendChild(mt);
+        const stems = ['192.168.100.161/25', '203.0.113.100/24', '10.0.50.10/30', '192.168.1.80/28', '172.110.12.64/28', '10.10.0.0/16'];
+        mt.innerHTML = `<div data-socialgoodpulse-id="20df1ee954744f0fbdfb658d36fe5421" class="component__inner matching__inner component is-question matching 20df1ee954744f0fbdfb658d36fe5421 is-full">
+          <div class="component__header-container"><base-view type="component" data-title="Question 4" data-body="Match each IPv4 address to the appropriate address category." data-instr=""></base-view></div>
+          <div class="component__widget matching__widget">${stems.map((t, i) => `<matching-dropdown-view class="matching__item_main" index="${i}" data-stem="${t}"></matching-dropdown-view>`).join('')}</div>
+          <div class="btn-container"></div></div>`;
+        window.__pairs = [];
+        let pending = null;
+        om.addEventListener('click', (e) => {
+          const b = e.target.closest('button');
+          if (!b) return;
+          if (b.classList.contains('objectMatching-category-item')) pending = b.querySelector('.category-item-number').textContent;
+          else if (pending) {
+            window.__pairs.push(pending + '=' + b.querySelector('.category-item-text').textContent);
+            b.querySelector('.category-item-number').textContent = pending; // a joined option shows the category letter
+            pending = null;
+          }
+        });
+      }, 1500);
+    }
+  });
+  // like the real player: slide the carousel; tabindex is updated too unless keepTabindex
+  window.showBlock = (i, keepTabindex) => {
+    const sr = document.querySelector('nc-page').shadowRoot;
+    sr.querySelector('.track').style.transform = `translateX(${-i * 25}%)`;
+    if (!keepTabindex) sr.querySelectorAll('block-view').forEach((b, k) => b.setAttribute('tabindex', k === i ? '0' : '-1'));
+  };
+  // what the real player does: visited blocks keep tabindex="0", and the opened question is re-rendered (same id, new nodes)
+  window.openLikeNetacad = (i) => {
+    const sr = document.querySelector('nc-page').shadowRoot;
+    sr.querySelector('.track').style.transform = `translateX(${-i * 25}%)`;
+    const b = sr.querySelectorAll('block-view')[i];
+    b.setAttribute('tabindex', '0');
+    const root = b.querySelector('.component');
+    root.replaceWith(root.cloneNode(true));
+    setNav(i);
+  };
+  // only the question bar changes (to prove it wins over what is on screen)
+  window.setNav = (i) => document.querySelector('nc-page').shadowRoot.querySelectorAll('.block-button')
+    .forEach((b, k) => { b.classList.toggle('active-block', k === i); b.setAttribute('aria-label', (k === i ? 'selected ' : '') + 'Question ' + (k + 1)); });
+</script>
+</head>
+<body>
+<h1>NetAcad mock</h1>
+<nc-page></nc-page>
+<script src="/src/extractor.js"></script>
+<script src="/src/content.js"></script>
+</body>
+</html>

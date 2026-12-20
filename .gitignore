@@ -1,0 +1,8 @@
+# Local only: real quiz questions copied from a Moodle site
+examples.txt
+test/harness.html
+
+# Packaged copy, published as a release file
+dist/
+
+.claude/

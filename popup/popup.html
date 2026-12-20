@@ -1,0 +1,113 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Quiz Answer Assistant</title>
+  <link rel="stylesheet" href="popup.css">
+</head>
+<body>
+  <div class="tabs" role="tablist" aria-label="Sections">
+    <button type="button" role="tab" id="tab-answers" aria-controls="panel-answers" aria-selected="true">Answers</button>
+    <button type="button" role="tab" id="tab-options" aria-controls="panel-options" aria-selected="false" tabindex="-1">Options</button>
+    <button type="button" role="tab" id="tab-connection" aria-controls="panel-connection" aria-selected="false" tabindex="-1">Connection</button>
+  </div>
+
+  <section id="panel-answers" role="tabpanel" aria-labelledby="tab-answers">
+    <h2>Solve this page</h2>
+    <div id="pageStatus" class="muted" role="status"></div>
+
+    <div class="grid">
+      <div class="field">
+        <span class="caption">Questions</span>
+        <div class="box">
+          <span id="countQuestions">–</span>
+          <button type="button" id="copy" class="icon" title="Copy questions as JSON" aria-label="Copy questions as JSON">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="9" width="11" height="11" rx="2.5"/><path d="M15 5.5A2.5 2.5 0 0 0 12.5 4h-6A2.5 2.5 0 0 0 4 6.5v6A2.5 2.5 0 0 0 5.5 15"/></svg>
+          </button>
+        </div>
+      </div>
+      <div class="field">
+        <span class="caption">Answered</span>
+        <div class="box">
+          <span id="countAnswered">–</span>
+          <button type="button" id="toggle" class="icon" title="Hide/show answers on the page" aria-label="Hide or show answers on the page">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2.5 12S6 5.5 12 5.5 21.5 12 21.5 12 18 18.5 12 18.5 2.5 12 2.5 12Z"/><circle cx="12" cy="12" r="3"/></svg>
+          </button>
+        </div>
+      </div>
+    </div>
+
+    <div class="row">
+      <button type="button" id="solve" class="primary">Solve all</button>
+      <button type="button" id="fill">Fill all</button>
+    </div>
+    <div class="row">
+      <button type="button" id="retry" title="Ask the model again for the question on screen">Retry answer</button>
+    </div>
+  </section>
+
+  <section id="panel-options" role="tabpanel" aria-labelledby="tab-options" hidden>
+    <h2>General</h2>
+    <label class="switch">Auto-solve when a quiz page opens <input type="checkbox" role="switch" id="autoSolve"></label>
+    <label class="switch">Auto-fill answers into the form <input type="checkbox" role="switch" id="autoFill"></label>
+    <label class="switch">Answers in bottom-right corner <input type="checkbox" role="switch" id="showOverlay"></label>
+    <label class="switch">Send question images <input type="checkbox" role="switch" id="sendImages"></label>
+    <hr>
+    <h2>NetAcad</h2>
+    <label class="switch">Small dot on the correct answer instead <input type="checkbox" role="switch" id="answerDots"></label>
+    <label class="switch">Look questions up on itexamanswers.net <input type="checkbox" role="switch" id="referenceLookup"></label>
+    <hr>
+    <h2>Moodle</h2>
+    <label class="switch">Mark the answer in the question instead <input type="checkbox" role="switch" id="answerDotsMoodle"></label>
+    <hr>
+    <details>
+      <summary>Advanced</summary>
+      <label class="slider"><span>Corner list: offset from bottom</span><output for="overlayOffset"></output>
+        <input type="range" id="overlayOffset" min="0" max="90" step="1">
+      </label>
+      <label class="slider"><span>Opacity of corner list and dots</span><output for="overlayOpacity"></output>
+        <input type="range" id="overlayOpacity" min="10" max="100" step="5">
+      </label>
+      <label class="slider"><span>Corner list: font size</span><output for="overlayFontSize"></output>
+        <input type="range" id="overlayFontSize" min="8" max="24" step="1" data-unit=" px">
+      </label>
+    </details>
+  </section>
+
+  <section id="panel-connection" role="tabpanel" aria-labelledby="tab-connection" hidden>
+    <form id="settings" autocomplete="off">
+      <label class="field"><span class="caption">OpenAI API key</span>
+        <input type="password" id="apiKey" placeholder="Enter key">
+      </label>
+      <div class="field">
+        <span class="caption" id="modelLabel">Model</span>
+        <div id="modelDd"></div>
+        <input type="hidden" id="model">
+      </div>
+      <div class="field">
+        <span class="caption" id="effortLabel">Reasoning effort</span>
+        <div id="effortDd"></div>
+        <input type="hidden" id="reasoningEffort">
+      </div>
+      <details>
+        <summary>Advanced</summary>
+        <label class="field"><span class="caption">Base URL</span>
+          <input id="baseUrl" placeholder="https://api.openai.com/v1">
+        </label>
+        <label class="field"><span class="caption">Extra instructions for the model</span>
+          <textarea id="extraInstructions" rows="2" placeholder="e.g. The course is about databases."></textarea>
+        </label>
+        <button type="button" id="clearCache">Clear cached answers</button>
+      </details>
+      <div class="row">
+        <button type="submit" class="primary">Save</button>
+        <button type="button" id="test">Test connection</button>
+      </div>
+      <div id="msg" class="muted" role="status"></div>
+    </form>
+  </section>
+  <script src="../src/models.js"></script>
+  <script src="dropdown.js"></script>
+  <script src="popup.js"></script>
+</body>
+</html>
